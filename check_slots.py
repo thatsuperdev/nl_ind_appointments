@@ -11,6 +11,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urljoin
 
 import requests
 
@@ -109,26 +110,38 @@ def extract_csrf_token(html: str) -> str:
 
 
 def booking_form_html(session: requests.Session) -> str:
-    """Return the actual appointment form HTML, accepting instructions if needed."""
+    """Return the actual appointment form HTML, accepting the site's pre-steps."""
     page = session.get(BOOKING_URL, timeout=15)
     page.raise_for_status()
-    if 'id="getAppointment"' in page.text and "time_slots" in page.text:
-        return page.text
+    for _ in range(3):
+        if 'id="getAppointment"' in page.text and "time_slots" in page.text:
+            return page.text
 
-    token = extract_csrf_token(page.text)
-    agree_match = re.search(r'<input[^>]+name=["\']agree["\'][^>]+value=["\']([^"\']+)', page.text, re.S)
-    if not agree_match:
-        raise RuntimeError("Could not extract instruction agreement value")
+        token = extract_csrf_token(page.text)
+        agree_match = re.search(
+            r'<input[^>]+name=["\']agree["\'][^>]+value=["\']([^"\']+)',
+            page.text,
+            re.S,
+        )
+        if agree_match:
+            page = session.post(
+                SUBMIT_INSTRUCTION_URL,
+                data={"_token": token, "agree": agree_match.group(1)},
+                timeout=15,
+            )
+        elif re.search(r'name=["\']appointment_type["\']', page.text) and "mainappointment" in page.text:
+            action_match = re.search(r'<form[^>]+action=["\']([^"\']+)', page.text, re.S)
+            action = urljoin(BOOKING_URL, action_match.group(1)) if action_match else BOOKING_URL
+            page = session.post(
+                action,
+                data={"_token": token, "appointment_type": "mainappointment"},
+                timeout=15,
+            )
+        else:
+            raise RuntimeError("Could not identify booking pre-step")
+        page.raise_for_status()
 
-    form = session.post(
-        SUBMIT_INSTRUCTION_URL,
-        data={"_token": token, "agree": agree_match.group(1)},
-        timeout=15,
-    )
-    form.raise_for_status()
-    if 'id="getAppointment"' not in form.text or "time_slots" not in form.text:
-        raise RuntimeError("Instruction submit did not return booking form")
-    return form.text
+    raise RuntimeError("Booking pre-steps did not return booking form")
 
 
 def fresh_session_and_token() -> tuple[requests.Session, str]:
