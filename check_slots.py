@@ -247,16 +247,21 @@ def main():
 
     # Verify connectivity and mirror the booking form's blocked-date calendar.
     print("\nVerifying connectivity to booking site...", end=" ", flush=True)
-    try:
-        blocked_dates_by_service = {
-            svc_id: fetch_blocked_dates(svc_id) for svc_id in SERVICE_NAMES
-        }
-        _, sample_token = fresh_session_and_token()
-        blocked_total = sum(len(dates) for dates in blocked_dates_by_service.values())
-        print(f"OK (token: {sample_token[:12]}..., service-specific blocked dates: {blocked_total})")
-    except Exception as e:
-        print(f"FAILED\n{e}")
-        sys.exit(1)
+    for attempt in range(3):
+        try:
+            blocked_dates_by_service = {
+                svc_id: fetch_blocked_dates(svc_id) for svc_id in SERVICE_NAMES
+            }
+            _, sample_token = fresh_session_and_token()
+            blocked_total = sum(len(dates) for dates in blocked_dates_by_service.values())
+            print(f"OK (token: {sample_token[:12]}..., service-specific blocked dates: {blocked_total})")
+            break
+        except Exception as e:
+            if attempt == 2:
+                print(f"FAILED\n{e}")
+                sys.exit(1)
+            print(f"retrying ({attempt + 1}/2)...", end=" ", flush=True)
+            time.sleep(2 ** attempt)
 
     # Step 2: Get list of weekdays to check
     all_weekdays = get_weekdays(days_ahead=14) if quick else get_weekdays(months_ahead=1)
