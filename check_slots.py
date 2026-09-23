@@ -17,10 +17,11 @@ import requests
 
 # The embassy retired /book_appointment. The current flow starts at the
 # instruction page, then POSTs /submitInstruction to reach the application.
-BOOKING_URL = "https://appointment.indianembassynetherland.com/"
-TIME_SLOTS_URL = "https://appointment.indianembassynetherland.com/time_slots"
-BLOCKED_DATES_URL = "https://appointment.indianembassynetherland.com/blockedDateslist"
-SUBMIT_INSTRUCTION_URL = "https://appointment.indianembassynetherland.com/submitInstruction"
+# The www vhost avoids intermittent TLS SNI failures on the apex host.
+BOOKING_URL = "https://www.appointment.indianembassynetherland.com/"
+TIME_SLOTS_URL = "https://www.appointment.indianembassynetherland.com/time_slots"
+BLOCKED_DATES_URL = "https://www.appointment.indianembassynetherland.com/blockedDateslist"
+SUBMIT_INSTRUCTION_URL = "https://www.appointment.indianembassynetherland.com/submitInstruction"
 
 SERVICE_NAMES = {
     "1": "Passport Services",
