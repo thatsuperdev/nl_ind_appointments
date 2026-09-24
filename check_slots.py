@@ -188,7 +188,7 @@ def fetch_slot_data(appt_date: date, category: str, blocked_dates: set[str]) -> 
             "error": None,
         }
     last_err = ""
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             session, token = fresh_session_and_token()
             resp = session.post(
@@ -258,10 +258,10 @@ def main():
             print(f"OK (token: {sample_token[:12]}..., service-specific blocked dates: {blocked_total})")
             break
         except Exception as e:
-            if attempt == 2:
+            if attempt == 4:
                 print(f"FAILED\n{e}")
                 sys.exit(1)
-            print(f"retrying ({attempt + 1}/2)...", end=" ", flush=True)
+            print(f"retrying ({attempt + 1}/4)...", end=" ", flush=True)
             time.sleep(2 ** attempt)
 
     # Step 2: Get list of weekdays to check
