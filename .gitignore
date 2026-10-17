@@ -8,3 +8,6 @@ slots.json
 
 # Local Netlify folder
 .netlify
+
+# Local scraper verification captures; CI publishes test logs as artifacts.
+/tests/scraper/

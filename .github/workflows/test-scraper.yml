@@ -1,0 +1,33 @@
+name: Test Scraper
+
+on:
+  push:
+    paths: ['check_slots.py', 'test_check_slots.py', 'requirements.txt', '.github/workflows/**']
+  pull_request:
+    paths: ['check_slots.py', 'test_check_slots.py', 'requirements.txt', '.github/workflows/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Run scraper regression tests
+        shell: bash
+        run: |
+          mkdir -p tests/scraper
+          python -m unittest -v test_check_slots.py 2>&1 | tee tests/scraper/regression-results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scraper-test-results
+          path: tests/scraper/regression-results.txt

@@ -15,13 +15,13 @@ from urllib.parse import urljoin
 
 import requests
 
-# The embassy retired /book_appointment. The current flow starts at the
-# instruction page, then POSTs /submitInstruction to reach the application.
-# The www vhost avoids intermittent TLS SNI failures on the apex host.
-BOOKING_URL = "https://www.appointment.indianembassynetherland.com/"
-TIME_SLOTS_URL = "https://www.appointment.indianembassynetherland.com/time_slots"
-BLOCKED_DATES_URL = "https://www.appointment.indianembassynetherland.com/blockedDateslist"
-SUBMIT_INSTRUCTION_URL = "https://www.appointment.indianembassynetherland.com/submitInstruction"
+# Current flow: / -> appointment type -> /mainappointment -> /application.
+# Use the canonical host: the certificate no longer covers the www alias.
+BOOKING_URL = "https://appointment.indianembassynetherland.com/"
+TIME_SLOTS_URL = urljoin(BOOKING_URL, "time_slots")
+BLOCKED_DATES_URL = urljoin(BOOKING_URL, "blockedDateslist")
+SUBMIT_INSTRUCTION_URL = urljoin(BOOKING_URL, "submitInstruction")
+MAX_ATTEMPTS = 5
 
 SERVICE_NAMES = {
     "1": "Passport Services",
@@ -47,6 +47,24 @@ def parse_available_slots_v2(html: str) -> list[str]:
         if id_match and "(Available)" in item:
             available.append(id_match.group(1))
     return available
+
+
+def slot_html_from_payload(payload: dict) -> str:
+    """Distinguish an explicit empty result from a changed or failed API."""
+    if not isinstance(payload, dict):
+        raise ValueError("Unexpected time_slots response")
+    if payload.get("status") is False:
+        if (
+            payload.get("data") == []
+            and str(payload.get("message", "")).startswith("No Timeslots available")
+        ):
+            return ""
+        raise ValueError("time_slots reported an upstream error")
+    data = payload.get("data")
+    html = data.get("timeslots_html") if isinstance(data, dict) else data
+    if not isinstance(html, str):
+        raise ValueError("Unexpected time_slots data; refusing to report empty availability")
+    return html
 
 
 def get_weekdays(months_ahead: int = 1, days_ahead: int | None = None) -> list[date]:
@@ -166,9 +184,18 @@ def fetch_blocked_dates(category: str) -> set[str]:
     )
     response.raise_for_status()
     payload = response.json()
-    raw_dates = payload.get("data", {}).get("no_dates", [])
+    if (
+        not isinstance(payload, dict)
+        or payload.get("status") is False
+        or not isinstance(payload.get("data"), dict)
+        or "no_dates" not in payload["data"]
+    ):
+        raise ValueError("Unexpected blockedDateslist response")
+    raw_dates = payload["data"]["no_dates"]
     if isinstance(raw_dates, str):
         raw_dates = re.split(r"[,|]", raw_dates)
+    if not isinstance(raw_dates, list) or not all(isinstance(value, str) for value in raw_dates):
+        raise ValueError("Unexpected blockedDateslist dates")
     return {value.strip() for value in raw_dates if value and re.match(r"^\d{4}-\d{2}-\d{2}$", value.strip())}
 
 
@@ -188,7 +215,7 @@ def fetch_slot_data(appt_date: date, category: str, blocked_dates: set[str]) -> 
             "error": None,
         }
     last_err = ""
-    for attempt in range(5):
+    for attempt in range(MAX_ATTEMPTS):
         try:
             session, token = fresh_session_and_token()
             resp = session.post(
@@ -197,22 +224,12 @@ def fetch_slot_data(appt_date: date, category: str, blocked_dates: set[str]) -> 
                 timeout=15,
             )
             if resp.status_code == 429:
-                time.sleep(2 ** attempt)
+                last_err = "Embassy rate limit (HTTP 429)"
+                if attempt < MAX_ATTEMPTS - 1:
+                    time.sleep(2 ** attempt)
                 continue
-            if resp.status_code == 405:
-                # Date outside the bookable window — not an error, just no availability
-                return {
-                    "date": appt_date,
-                    "date_str": date_str,
-                    "available_times": [],
-                    "services": {},
-                    "error": None,
-                }
             resp.raise_for_status()
-            data = resp.json()
-            slot_data = data.get("data", "")
-            if isinstance(slot_data, dict):
-                slot_data = slot_data.get("timeslots_html", "")
+            slot_data = slot_html_from_payload(resp.json())
             available_times = parse_available_slots_v2(slot_data)
             services = {
                 category: {
@@ -229,8 +246,10 @@ def fetch_slot_data(appt_date: date, category: str, blocked_dates: set[str]) -> 
             }
         except Exception as e:
             last_err = str(e)
-            if attempt < 2:
-                time.sleep(1)
+            if isinstance(e, requests.exceptions.SSLError):
+                break
+            if attempt < MAX_ATTEMPTS - 1:
+                time.sleep(2 ** attempt)
     return {
         "date": appt_date,
         "date_str": date_str,
@@ -248,20 +267,22 @@ def main():
 
     # Verify connectivity and mirror the booking form's blocked-date calendar.
     print("\nVerifying connectivity to booking site...", end=" ", flush=True)
-    for attempt in range(3):
+    for attempt in range(MAX_ATTEMPTS):
         try:
             blocked_dates_by_service = {
                 svc_id: fetch_blocked_dates(svc_id) for svc_id in SERVICE_NAMES
             }
-            _, sample_token = fresh_session_and_token()
             blocked_total = sum(len(dates) for dates in blocked_dates_by_service.values())
-            print(f"OK (token: {sample_token[:12]}..., service-specific blocked dates: {blocked_total})")
+            print(f"OK (service-specific blocked dates: {blocked_total})")
             break
+        except requests.exceptions.SSLError as e:
+            print(f"FAILED\nBooking site TLS verification failed; preserving existing slot data.\n{e}")
+            sys.exit(1)
         except Exception as e:
-            if attempt == 4:
+            if attempt == MAX_ATTEMPTS - 1:
                 print(f"FAILED\n{e}")
                 sys.exit(1)
-            print(f"retrying ({attempt + 1}/4)...", end=" ", flush=True)
+            print(f"retrying ({attempt + 1}/{MAX_ATTEMPTS - 1}): {e}", flush=True)
             time.sleep(2 ** attempt)
 
     # Step 2: Get list of weekdays to check
@@ -297,12 +318,15 @@ def main():
             print(f"\r  Progress: {done}/{len(futures)} service/date checks", end="", flush=True)
 
     if errors:
-        print(f"\n  Done with {errors}/{len(weekdays)} errors.")
+        print(f"\n  Done with {errors}/{len(futures)} errors.")
+        for result in results:
+            if result["error"]:
+                print(f"  {result['date_str']}: {result['error']}")
     else:
         print("\n  Done.")
 
-    if errors == len(futures):
-        print("All requests failed — not writing slots.json to avoid overwriting good data.")
+    if errors:
+        print("Incomplete scan — preserving slots.json and its freshness timestamp.")
         sys.exit(1)
 
     # Step 4: Sort results by date

@@ -23,6 +23,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
       NETLIFY_SITE_ID: ${{ secrets.NETLIFY_SITE_ID }}
@@ -42,6 +43,9 @@ jobs:
         run: |
           pip install -r requirements.txt
           npm install -g netlify-cli
+
+      - name: Verify scraper regression tests
+        run: python -m unittest -q test_check_slots.py
 
       - name: Fetch existing data (for merge)
         run: |
